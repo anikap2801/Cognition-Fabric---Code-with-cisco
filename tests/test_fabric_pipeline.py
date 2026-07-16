@@ -312,3 +312,45 @@ def test_signed_trust_root():
         floors2 = root2.policy_min(ctx_key)
         for dim, val in CONTEXTS[ctx_key].policy_min.items():
             assert abs(floors2[dim] - val) < 1e-9
+
+
+# ---------------------------------------------------------------------------
+# Test 11 — G9 drift feedback on reuse: auto-REVOKE stale memory
+# ---------------------------------------------------------------------------
+
+def test_review_reuse_revokes_stale_insight(mesh, honest_nodes):
+    """A measured reuse outcome far below the verified score auto-revokes the
+    insight (so it stops being reused) and down-weights its author."""
+    node = honest_nodes[0]
+    _commit_first(mesh, "ddos_spike", node)
+    author = mesh.by_id[node.id]
+    rep_before = author.reputation
+    assert mesh.log.lookup("ddos_spike") is not None
+
+    blk = mesh.review_reuse("ddos_spike", observed_score=0.0)
+    assert blk is not None, "a drifted (0.0) reuse outcome must auto-revoke"
+    assert mesh.log.lookup("ddos_spike") is None, "revoked scope must not be reusable"
+    assert author.reputation < rep_before, "stale author should be down-weighted"
+
+
+def test_review_reuse_keeps_healthy_insight(mesh, honest_nodes):
+    """A reuse outcome matching the verified score keeps the insight."""
+    node = honest_nodes[0]
+    _commit_first(mesh, "latency_breach", node)
+    verified = mesh.current_best("latency_breach")
+
+    blk = mesh.review_reuse("latency_breach", observed_score=verified)
+    assert blk is None, "a healthy reuse outcome must not revoke"
+    assert mesh.log.lookup("latency_breach") is not None
+
+
+def test_review_reuse_unknown_context_is_noop(mesh):
+    assert mesh.review_reuse("nonexistent_ctx", observed_score=0.0) is None
+
+
+def test_accept_records_drift_meta(mesh, honest_nodes):
+    """Accepted blocks record the verifier's drift signal for later audit (G9)."""
+    node = honest_nodes[0]
+    _, pr = _commit_first(mesh, "ddos_spike", node)
+    assert pr.accepted and pr.block is not None
+    assert "drift" in pr.block.meta

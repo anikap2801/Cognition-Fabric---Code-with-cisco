@@ -21,11 +21,12 @@ from .insight import Insight
 from .ledger import Block, Ledger
 from .node import Node
 from .transport import InMemoryTransport, Transport
-from .verifier import Verifier, VerifyResult
+from .verifier import CLAIM_TOL, THRESHOLD, Verifier, VerifyResult
 
 REWARD = 0.05          # reputation gained on an accepted insight
 PENALTY = 0.20         # reputation lost on a blocked/rejected insight
 BLOCKLIST_AT = 0.10    # reputation floor that triggers blocklisting
+STALE_MARGIN = 0.10    # G9: drop below verified score (on reuse) that flags an insight stale
 
 
 @dataclass
@@ -57,8 +58,18 @@ class Mesh:
         self._propagate()
 
     # ---- reputation -----------------------------------------------------
-    def _reward(self, node: Node):
-        node.reputation = min(1.0, round(node.reputation + REWARD, 3))
+    def _reward(self, node: Node, drift: float = 0.0):
+        """Reward an author for an accepted insight.
+
+        G9 drift feedback: ``drift = claimed - re-derived`` (from the Verifier).
+        A positive drift means the author *over-claimed* (even if within the
+        acceptance tolerance), so we shrink the reward proportionally - honest,
+        conservative authors gain reputation fastest; chronic over-claimers
+        barely move, which starves any slow-drift poisoning strategy."""
+        gain = REWARD
+        if drift > 0 and CLAIM_TOL > 0:
+            gain = REWARD * max(0.0, 1.0 - drift / CLAIM_TOL)
+        node.reputation = min(1.0, round(node.reputation + gain, 3))
 
     def _penalize(self, node: Node):
         node.reputation = max(0.0, round(node.reputation - PENALTY, 3))
@@ -162,13 +173,44 @@ class Mesh:
         # Gate 3: commit to the canonical ledger + broadcast
         block = self.log.append_accept(
             insight, meta={"verified_score": vr.recomputed_score,
-                           "votes": f"{vr.votes_yes}/{vr.votes_total}"})
+                           "votes": f"{vr.votes_yes}/{vr.votes_total}",
+                           "drift": vr.drift_delta})
         if author:
-            self._reward(author)
+            self._reward(author, drift=vr.drift_delta)
         self._propagate()
         return PropagationResult(True, "committed",
                                  f"accepted -> block #{block.index}, replicated to mesh",
                                  guardrail=gv, verify=vr, block=block)
+
+    # ---- G9: post-reuse drift feedback loop ----------------------------
+    def review_reuse(self, context_key: str, observed_score: float,
+                     reason: Optional[str] = None) -> Optional[Block]:
+        """Feed a *measured* reuse outcome back into the Fabric (G9).
+
+        Reuse is only worthwhile if the remembered fix still works. When a
+        node reuses an insight and later measures its real min-utility, it
+        calls this. If the observed score has drifted materially below the
+        score the insight was verified at (or under the absolute quality
+        threshold), the insight is auto-**REVOKED** so it stops being reused,
+        and its author is down-weighted. This is the closing half of the
+        ratchet: memory only persists while it stays correct.
+
+        Returns the REVOKE :class:`Block` if the insight was pruned, else
+        ``None`` (the fix is still trustworthy)."""
+        cached = self.log.lookup(context_key)
+        if cached is None:
+            return None
+        verified = self.current_best(context_key)
+        stale = observed_score < verified - STALE_MARGIN or observed_score < THRESHOLD
+        if not stale:
+            return None
+        author = self.by_id.get(cached.author_id)
+        if author:
+            self._penalize(author)
+        return self.revoke(
+            cached.content_hash(),
+            reason or (f"stale on reuse: observed {observed_score:.3f} "
+                       f"vs verified {verified:.3f} (context {context_key})"))
 
     # ---- integrity helpers ---------------------------------------------
     def revoke(self, target_hash: str, reason: str) -> Block:

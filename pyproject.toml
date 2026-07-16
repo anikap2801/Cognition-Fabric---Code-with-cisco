@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cognition-fabric"
+version = "0.2.0"
+description = "Cognition State Protocol (Phase 1) + Cognition Fabric (Phase 2): a semantic-handshake protocol and a tamper-evident, self-healing collective-memory mesh for AI agents."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "protobuf==5.29.5",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+]
+# Regenerate csp/csp_pb2.py from csp/csp.proto (codegen only, not needed at runtime).
+proto = [
+    "grpcio-tools==1.71.0",
+]
+
+[project.scripts]
+csp-simulate = "csp.simulate:main"
+fabric-demo = "fabric.demo:main"
+fabric-dashboard = "fabric.dashboard:main"
+fabric-web = "webapp.server:main"
+
+[tool.setuptools]
+packages = ["csp", "fabric", "webapp"]
+
+[tool.setuptools.package-data]
+csp = ["*.proto"]
+webapp = ["static/*.html", "static/*.css", "static/*.js"]
+
+# Pytest configuration lives in pytest.ini (authoritative) to avoid duplication.

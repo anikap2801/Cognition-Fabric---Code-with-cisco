@@ -215,6 +215,18 @@ def main():
     else:
         print("  No approx match for 'compliance_audit' above threshold — full negotiation needed")
 
+    # Wired end-to-end: Node.solve() now consults the semantic cache and
+    # re-validates any approximate hit against THIS context before trusting it
+    # (G8). ddos_spike was revoked above, so it is an exact miss -> approx path.
+    print("\n  Node.solve(semantic_cache=..) — re-validate-before-reuse:")
+    for key in ("ddos_spike", "compliance_audit"):
+        inc = scripted_stream([key])[0]
+        sr = mesh.by_id[1].solve(inc, semantic_cache=sc)
+        tag = ("exact-reuse" if sr.source == "fabric-reuse"
+               else "approx-reuse" if sr.source.startswith("fabric-reuse-approx")
+               else "fresh-negotiation")
+        print(f"    solve('{key:16s}') -> {tag:16s} score={sr.score:.3f}  [{sr.source}]")
+
     # --- Section 6: telemetry-driven incident stream (G11) ---------------
     hr("SECTION 6  Telemetry-driven incidents (G11)")
 
@@ -244,6 +256,33 @@ def main():
 
     print(f"\n  Telemetry stream totals: {telem_fresh} fresh solves, "
           f"{telem_reuses} reuses")
+
+    # --- Section 7: drift feedback on reuse (G9) -------------------------
+    hr("SECTION 7  Drift feedback on reuse: auto-REVOKE stale memory (G9)")
+    g9_revoked = False
+    g9_ctx = "compliance_audit"
+    g9_cached = mesh.log.lookup(g9_ctx)
+    if g9_cached is not None:
+        g9_author = mesh.by_id.get(g9_cached.author_id)
+        verified = mesh.current_best(g9_ctx)
+        rep_before = g9_author.reputation if g9_author else 0.0
+        print(f"\n  '{g9_ctx}' verified at score {verified:.3f} "
+              f"(author A{g9_cached.author_id}, rep {rep_before:.2f})")
+
+        # (a) healthy reuse: measured outcome matches -> insight is kept
+        keep = mesh.review_reuse(g9_ctx, observed_score=verified)
+        print(f"    reuse measured {verified:.3f} (healthy) -> "
+              f"{'REVOKED' if keep else 'kept in collective memory'}")
+
+        # (b) drift: the remembered fix no longer performs -> auto-revoke + down-weight
+        drifted = round(min(verified - 0.30, 0.40), 3)
+        blk = mesh.review_reuse(g9_ctx, observed_score=drifted)
+        g9_revoked = blk is not None
+        rep_after = g9_author.reputation if g9_author else 0.0
+        print(f"    reuse measured {drifted:.3f} (drifted) -> "
+              + (f"REVOKED block #{blk.index}" if blk else "kept"))
+        print(f"    '{g9_ctx}' still reusable: {mesh.log.lookup(g9_ctx) is not None}; "
+              f"author A{g9_cached.author_id} rep {rep_before:.2f} -> {rep_after:.2f}")
 
     # --- Final summary + metrics dashboard --------------------------------
     hr("FINAL STATE  &  METRICS DASHBOARD")
@@ -283,6 +322,7 @@ def main():
     assert "latency_breach" in after_cache and "compliance_audit" in after_cache, \
         "revocation must not reset unrelated memory"
     assert telem_reuses + telem_fresh > 0, "telemetry stream must process incidents"
+    assert g9_revoked, "drift feedback (G9) should auto-revoke a stale insight on reuse"
 
     hr("ALL CHECKS PASSED - Cognition Fabric ratchet + guardrails verified")
 

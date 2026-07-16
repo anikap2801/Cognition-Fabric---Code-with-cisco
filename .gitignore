@@ -1,2 +1,19 @@
 # Office temp/lock files
 ~$*
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+
+# Generated Fabric artifacts
+fabric_dashboard.html
+*.db
+*.sqlite
+*.sqlite3

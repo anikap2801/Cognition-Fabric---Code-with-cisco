@@ -189,3 +189,51 @@ def test_invalid_threshold_raises():
         SemanticCache(ledger, threshold=0.0)
     with pytest.raises(ValueError, match="threshold"):
         SemanticCache(ledger, threshold=1.5)
+
+
+# ---------------------------------------------------------------------------
+# G8 — Node.solve() semantic reuse + re-validate-before-reuse gate
+# ---------------------------------------------------------------------------
+
+def test_revalidate_accepts_feasible_intent():
+    """A genuinely negotiated intent re-validates for its own context."""
+    node = Node(1, os.urandom(16))
+    inc = scripted_stream(["ddos_spike"])[0]
+    sr = node.solve(inc)                    # fresh negotiation, no cache
+    assert not sr.reused
+    score = node._revalidate("ddos_spike", sr.intent)
+    assert score is not None and score >= 0.70
+
+
+def test_revalidate_rejects_bad_intent():
+    """Infeasible / malformed intents are rejected by the re-validate gate."""
+    node = Node(1, os.urandom(16))
+    assert node._revalidate("ddos_spike", [0.0, 0.0, 0.0, 0.0]) is None  # out of band
+    assert node._revalidate("ddos_spike", [0.5]) is None                 # wrong NDIM
+    assert node._revalidate("ddos_spike", []) is None
+
+
+def test_solve_with_cache_exact_hit_unchanged():
+    """Passing a semantic_cache must not change exact-reuse behaviour."""
+    mesh = _fresh_mesh("ddos_spike")
+    sc = SemanticCache(mesh.log, threshold=0.90)
+    node = mesh.nodes[0]
+    node.ledger.sync_from(mesh.log)
+    inc = scripted_stream(["ddos_spike"])[0]
+    sr = node.solve(inc, semantic_cache=sc)
+    assert sr.reused is True and sr.source == "fabric-reuse"
+
+
+def test_solve_approx_reuse_is_always_revalidated():
+    """The semantic path never returns an unvalidated point: an approximate
+    reuse is only taken when the borrowed intent clears the re-validate gate
+    (score >= threshold); otherwise we fall back to a fresh solve."""
+    mesh = _fresh_mesh("ddos_spike", "latency_breach", "compliance_audit")
+    sc = SemanticCache(mesh.log, threshold=0.01)   # loose -> force the approx attempt
+    fresh_node = Node(9, os.urandom(16))           # empty local ledger -> exact miss
+    inc = scripted_stream(["normal_ops"])[0]       # not committed anywhere
+    sr = fresh_node.solve(inc, semantic_cache=sc)
+    if sr.source.startswith("fabric-reuse-approx"):
+        assert sr.reused is True and sr.score >= 0.70
+    else:
+        assert sr.source in ("negotiated", "aborted")

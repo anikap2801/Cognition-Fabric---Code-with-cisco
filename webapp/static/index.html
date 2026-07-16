@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cognition Fabric &mdash; Live Demo</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <div>
+        <h1>Cognition Fabric</h1>
+        <p class="tag">Live collective-memory mesh &middot; watch the ratchet, guardrails &amp; self-healing</p>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="group">
+        <button id="btn-step" class="btn primary">Step &#9654;</button>
+        <button id="btn-step5" class="btn">+5</button>
+        <button id="btn-auto" class="btn">Auto-play</button>
+        <button id="btn-reset" class="btn ghost">Reset</button>
+      </div>
+      <div class="group">
+        <span class="lbl">Attack</span>
+        <button id="btn-poison" class="btn bad">Poison</button>
+        <button id="btn-halluc" class="btn bad">Hallucinate</button>
+      </div>
+      <div class="group">
+        <span class="lbl">Chaos</span>
+        <select id="sel-node" class="sel" title="target node"></select>
+        <button id="btn-partition" class="btn warn">Partition</button>
+        <button id="btn-heal" class="btn ok">Heal</button>
+        <button id="btn-tamper" class="btn warn">Tamper</button>
+        <button id="btn-repair" class="btn ok">Repair</button>
+      </div>
+      <div class="group">
+        <span class="lbl">Memory</span>
+        <select id="sel-ctx" class="sel" title="context scope"></select>
+        <button id="btn-revoke" class="btn">Revoke</button>
+        <button id="btn-drift" class="btn">Drift (G9)</button>
+      </div>
+    </div>
+  </header>
+
+  <section id="kpis" class="kpis"></section>
+
+  <main class="grid">
+    <div class="card mesh">
+      <h3>Mesh &amp; replicas</h3>
+      <svg id="mesh-svg" viewBox="0 0 420 360" preserveAspectRatio="xMidYMid meet"></svg>
+      <div id="mesh-legend" class="legend"></div>
+    </div>
+
+    <div class="card feed">
+      <h3>Incident &amp; event feed</h3>
+      <ul id="event-list" class="events"></ul>
+    </div>
+
+    <div class="col">
+      <div class="card">
+        <h3>Ledger (hash-linked)</h3>
+        <div id="ledger" class="ledger"></div>
+      </div>
+      <div class="card">
+        <h3>Live scopes (materialized cache)</h3>
+        <div id="scopes" class="scopes"></div>
+      </div>
+      <div class="card">
+        <h3>Semantic similarity</h3>
+        <div id="sim" class="sim"></div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="foot">
+    <span class="mono">python -m webapp</span> &middot; presentation layer over the live engine (no engine changes) &middot; offline, zero JS deps
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

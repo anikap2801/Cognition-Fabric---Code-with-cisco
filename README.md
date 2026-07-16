@@ -20,9 +20,29 @@ python -m csp.simulate
 # Run Phase 2 Cognition Fabric demo (narrated end-to-end + self-test)
 python -m fabric.demo
 
-# Run the full test suite (37+ tests, all green)
+# Scale/latency benchmark + write an HTML metrics dashboard (G15)
+python -m fabric.dashboard
+
+# Live interactive web demo (opens a browser; offline, zero JS deps)
+python -m webapp
+
+# Run the full test suite (60+ tests, all green)
 python -m pytest tests/ -v
 ```
+
+### Live demo (`python -m webapp`)
+
+A self-contained web UI (stdlib HTTP server + vanilla-JS SPA, no build step, no
+CDN) that drives the **real engine** so the protocol becomes watchable:
+
+- Mesh graph with per-node reputation, online/offline, and tamper/blocklist state.
+- Incident feed showing first-solve **negotiation** vs **ratchet reuse** (exact + approximate).
+- Hash-linked ledger timeline, live scopes, and a semantic-similarity heatmap.
+- One-click **Poison** / **Hallucinate** attacks, **Partition/Heal**, **Tamper/Repair**,
+  **Revoke**, and **Drift (G9)** — plus Step / Auto-play / Reset.
+
+It is a pure presentation layer (`webapp/`) over the existing public APIs and
+changes no engine code. Options: `python -m webapp --port 8000 --no-browser`.
 
 ---
 
@@ -139,7 +159,8 @@ python -m pytest tests/ -v
 | `tests/test_csp_security.py` | Session hooks round-trip, nonce replay (G5), auth token tamper, ABAC redaction (G19), commitment audit-open (G18), mTLS cert verify (G5), Ed25519 sign/verify (G4) |
 | `tests/test_fabric_pipeline.py` | Ratchet reuse, poisoning blocked (Guardrail), hallucination rejected (Verifier), reputation decay + blocklist, ledger tamper detection, repair from canonical, revoke prunes exactly one scope, partition/resync, scoped no-split-brain, SignedTrustRoot (G6) |
 | `tests/test_fabric_verifier.py` | rescore feasible/infeasible, BFT quorum sizes (G7), CollisionDetector (G7), unanimous quorum for low-rep author |
-| `tests/test_semantic_cache.py` | Cosine similarity helpers, exact hit (sim=1.0), empty ledger, high/low similarity, `all_similarities()` sorted output, invalid threshold raises (G8) |
+| `tests/test_semantic_cache.py` | Cosine similarity helpers, exact hit (sim=1.0), empty ledger, high/low similarity, `all_similarities()` sorted output, invalid threshold raises, `Node.solve` re-validate-before-reuse gate (G8) |
+| `tests/test_webapp.py` | Live-demo `DemoSession`: JSON-clean snapshot, step grows ledger + reuse, poison blocked, partition/heal, tamper/repair, revoke prunes scope, drift auto-revoke (G9), reset (G15) |
 
 ### Claim → Code Mapping (G14 audit)
 
@@ -167,7 +188,7 @@ python -m pytest tests/ -v
 |--------|---------------|-------|
 | **A** — Protocol Core | `csp/protocol.py`, `csp/csp.proto`, `csp/simulate.py`, `csp/registry.py`, `fabric/ledger.py`, `fabric/accelerator.py`, `fabric/transport.py`, `fabric/store.py` | 1 + 2 |
 | **B** — Security & Verification | `csp/security.py`, `fabric/guardrail.py`, `fabric/verifier.py` | 1 + 2 |
-| **C** — Tests, Demo, Docs, Semantics | `tests/*`, `fabric/demo.py`, `fabric/incident.py`, `fabric/semantic_cache.py`, `README.md` | 1 + 2 |
+| **C** — Tests, Demo, Docs, Semantics | `tests/*`, `fabric/demo.py`, `fabric/incident.py`, `fabric/semantic_cache.py`, `fabric/dashboard.py`, `webapp/*`, `README.md` | 1 + 2 |
 
 ---
 
