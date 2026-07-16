@@ -13,13 +13,22 @@ An insight is accepted only if it is:
   * an actual improvement over the current cached best (must beat by a margin),
   * honestly advertised (claimed score close to the recomputed score),
   * and endorsed by a quorum, whose size grows when the author's reputation is low.
+
+Phase-2 additions (Member B):
+  G7  — Byzantine fault-tolerant quorum: bft_quorum(n) computes the 2f+1
+          threshold for f = n // 3 Byzantine faults; optional bft_mode flag
+          on Verifier.validate() activates it.
+  G7  — CollisionDetector tracks voting patterns and flags clusters of
+          validators that always vote together (potential collusion).
+  G9  — drift_delta added to VerifyResult so the Mesh can feed reputation
+          signals back from validation outcomes.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from math import ceil
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 try:
     from csp.protocol import NDIM, feasible_box
@@ -56,6 +65,124 @@ def rescore(insight: Insight) -> Tuple[float, float, float, bool]:
     return round(score, 4), u_a, u_b, feasible
 
 
+# ---------------------------------------------------------------------------
+# G7 — Byzantine fault-tolerant quorum helper
+# ---------------------------------------------------------------------------
+
+def bft_quorum(n: int) -> int:
+    """Return the Byzantine fault-tolerant quorum size for *n* validators.
+
+    Uses the standard PBFT bound: tolerate at most f = floor(n / 3) Byzantine
+    faults, requiring at least 2f + 1 honest votes.  For n < 3 the result is
+    always n (unanimous, since no faults can be tolerated).
+
+    Examples:
+        n=1 -> quorum=1   (f=0)
+        n=3 -> quorum=1?  (f=1, 2f+1=3... wait: f=n//3=1 for n=3, 2*1+1=3)
+        n=4 -> quorum=3   (f=1, 2*1+1=3)
+        n=6 -> quorum=5   (f=2, 2*2+1=5)
+        n=7 -> quorum=5   (f=2, 2*2+1=5)
+
+    Note: for n=3, f=1 means quorum=3 (unanimous). In practice the Fabric
+    should have n >= 4 validators for meaningful fault tolerance.
+    """
+    f = n // 3
+    return max(1, 2 * f + 1)
+
+
+# ---------------------------------------------------------------------------
+# G7 — Collusion detection
+# ---------------------------------------------------------------------------
+
+@dataclass
+class VoteRecord:
+    """Record of one validator's vote on one insight."""
+    validator_id: int
+    insight_hash: str
+    voted_yes: bool
+
+
+class CollisionDetector:
+    """Tracks voting patterns and flags clusters of always-agreeing validators.
+
+    A cluster is suspicious if, across all recorded rounds, every member of
+    the cluster voted identically (always yes or always no) — even on clearly
+    bad proposals that honest validators should reject.
+
+    This is a lightweight heuristic; a full Byzantine protocol would require
+    cryptographic voting commitments.
+    """
+
+    def __init__(self, collusion_threshold: float = 1.0) -> None:
+        """
+        Args:
+            collusion_threshold: Fraction of rounds in which a cluster must
+                agree to be flagged. 1.0 = always agree (strict); 0.9 = 90%
+                agreement.
+        """
+        self.threshold = collusion_threshold
+        self._records: List[VoteRecord] = []
+        # validator_id -> set of insight_hashes voted YES on
+        self._yes_sets: Dict[int, Set[str]] = {}
+        # validator_id -> set of insight_hashes voted NO on
+        self._no_sets: Dict[int, Set[str]] = {}
+
+    def record(self, validator_id: int, insight: Insight, voted_yes: bool) -> None:
+        """Record a validator's vote."""
+        h = insight.content_hash()
+        self._records.append(VoteRecord(validator_id, h, voted_yes))
+        if voted_yes:
+            self._yes_sets.setdefault(validator_id, set()).add(h)
+        else:
+            self._no_sets.setdefault(validator_id, set()).add(h)
+
+    def record_round(self, votes: Dict[int, bool], insight: Insight) -> None:
+        """Record all votes for one insight at once."""
+        for vid, v in votes.items():
+            self.record(vid, insight, v)
+
+    def suspicious_clusters(self) -> List[Tuple[Set[int], str]]:
+        """Return ``[(cluster_set, reason), ...]`` for suspicious validator groups.
+
+        A cluster is flagged if every pair of members voted identically on
+        every insight they both voted on, at a rate >= self.threshold.
+        """
+        all_ids = set(self._yes_sets) | set(self._no_sets)
+        flagged: List[Tuple[Set[int], str]] = []
+        ids = sorted(all_ids)
+        for i, id_a in enumerate(ids):
+            for id_b in ids[i + 1:]:
+                shared = (
+                    (self._yes_sets.get(id_a, set()) | self._no_sets.get(id_a, set()))
+                    & (self._yes_sets.get(id_b, set()) | self._no_sets.get(id_b, set()))
+                )
+                if not shared:
+                    continue
+                agreed = sum(
+                    1 for h in shared
+                    if (h in self._yes_sets.get(id_a, set())) ==
+                       (h in self._yes_sets.get(id_b, set()))
+                )
+                rate = agreed / len(shared)
+                if rate >= self.threshold:
+                    flagged.append(
+                        ({id_a, id_b},
+                         f"V{id_a}+V{id_b} agreed on {agreed}/{len(shared)} "
+                         f"({rate:.0%}) votes — possible collusion"))
+        return flagged
+
+    def summary(self) -> str:
+        clusters = self.suspicious_clusters()
+        if not clusters:
+            return "CollisionDetector: no suspicious clusters"
+        return ("CollisionDetector: "
+                + "; ".join(r for _, r in clusters))
+
+
+# ---------------------------------------------------------------------------
+# Core data types
+# ---------------------------------------------------------------------------
+
 @dataclass
 class Validator:
     """A node acting as a validator. Honest ones re-derive; compromised ones
@@ -84,18 +211,57 @@ class VerifyResult:
     votes_total: int
     quorum_needed: int
     reason: str
+    # G9: drift feedback — positive means claimed score < reality (conservative),
+    # negative means claimed > reality (hallucination direction).
+    drift_delta: float = 0.0
 
+
+# ---------------------------------------------------------------------------
+# Verifier
+# ---------------------------------------------------------------------------
 
 class Verifier:
     def validate(self, insight: Insight, current_best: float,
                  author_reputation: float,
-                 validators: List[Validator]) -> VerifyResult:
+                 validators: List[Validator],
+                 bft_mode: bool = False,
+                 collision_detector: Optional[CollisionDetector] = None,
+                 ) -> VerifyResult:
+        """Validate an insight against quorum and quality checks.
+
+        Args:
+            insight:            The insight to validate.
+            current_best:       Currently cached best score for this context.
+            author_reputation:  Author's reputation (0.0–1.0).
+            validators:         List of available validators (excluding author).
+            bft_mode:           If True, use BFT quorum (2f+1 with f=n//3)
+                                instead of simple majority.  Defaults to False
+                                for backward compatibility.
+            collision_detector: Optional CollisionDetector to record votes.
+        """
         score, u_a, u_b, feasible = rescore(insight)
         n = len(validators)
-        # Reputation-weighted quorum: trusted authors need a simple majority;
-        # low-reputation authors must clear unanimous independent validation.
-        quorum = n if author_reputation < LOW_REP else (n // 2 + 1)
-        votes_yes = sum(1 for v in validators if v.vote(insight, current_best))
+
+        # G9 drift feedback: claimed - recomputed (negative = hallucination)
+        drift_delta = round(insight.claimed_score - score, 4)
+
+        # Quorum computation
+        if bft_mode:
+            # G7: Byzantine fault-tolerant threshold
+            quorum = bft_quorum(n)
+        else:
+            # Original: trusted authors need simple majority; low-rep need unanimous
+            quorum = n if author_reputation < LOW_REP else (n // 2 + 1)
+
+        # Collect votes
+        votes_dict: Dict[int, bool] = {}
+        for v in validators:
+            votes_dict[v.node_id] = v.vote(insight, current_best)
+        votes_yes = sum(1 for v in votes_dict.values() if v)
+
+        # Record in collision detector if provided (G7)
+        if collision_detector is not None:
+            collision_detector.record_round(votes_dict, insight)
 
         ok = votes_yes >= quorum
         if ok:
@@ -113,4 +279,5 @@ class Verifier:
             reason = (f"rejected: only {votes_yes}/{n} validators agree "
                       f"(need {quorum})")
         return VerifyResult(ok, score, u_a, u_b, feasible,
-                            votes_yes, n, quorum, reason)
+                            votes_yes, n, quorum, reason,
+                            drift_delta=drift_delta)
