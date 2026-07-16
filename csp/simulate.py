@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 
 try:
-    from .protocol import DIMS, IntentModel, NegotiationEngine
+    from .protocol import DIM_SPACE_ID, DIMS, IntentModel, NegotiationEngine
+    from .registry import Capability, Registry
 except ImportError:  # allow running as a plain script
-    from protocol import DIMS, IntentModel, NegotiationEngine
+    from protocol import DIM_SPACE_ID, DIMS, IntentModel, NegotiationEngine
+    from registry import Capability, Registry
 
 
 def build_agents():
@@ -63,13 +65,28 @@ def payload_comparison(engine: NegotiationEngine):
 
 def main():
     a1, a2 = build_agents()
-    engine = NegotiationEngine(a1, a2)
-    result = engine.run()
 
     print("=" * 68)
-    print("CSP SEMANTIC HANDSHAKE  |  dim space = NET_V1")
+    print("CSP SEMANTIC HANDSHAKE  |  dim space =", DIM_SPACE_ID)
     print("dims =", DIMS)
     print("=" * 68)
+
+    # -- STAGE 1: DISCOVERY + CAPABILITY EXCHANGE (before any negotiation) --
+    reg = Registry()
+    reg.register(Capability.from_agent(a1, role="throughput"))
+    reg.register(Capability.from_agent(a2, role="security"))
+    print("\n-- DISCOVERY + CAPABILITY EXCHANGE --")
+    peers = reg.discover(a1.dim_space, exclude=a1.agent_id)
+    for c in peers:
+        print(f"  A{a1.agent_id}/throughput discovered A{c.agent_id}/{c.role} "
+              f"on dim_space={c.dim_space} [{c.protocol_version}]")
+    if not peers:
+        print("  no compatible peer discovered; abort.")
+        return
+    partner = peers[0].endpoint
+
+    engine = NegotiationEngine(a1, partner)
+    result = engine.run()
 
     print("\n-- MINIMUM-DISCLOSURE WIRE VIEW (what each agent actually sends) --")
     for m, name in ((a1, "Agent1/throughput"), (a2, "Agent2/security")):

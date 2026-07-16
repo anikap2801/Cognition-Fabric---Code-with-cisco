@@ -64,9 +64,17 @@ message Commit {
 }
 
 // Envelope actually put on the wire.
+//
+// Fields 5-7 are OPTIONAL security fields. The protocol core (Member A) reserves
+// them and treats them as opaque; the security layer (csp/security.py, Member B)
+// populates and validates them via the on_send/on_recv hooks. Leaving them empty
+// yields a valid, unsecured handshake for local simulation.
 message CSPMessage {
-  MsgType   type      = 1;
-  Advertise advertise = 2;
-  Proposal  proposal  = 3;
-  Commit    commit    = 4;
+  MsgType   type       = 1;
+  Advertise advertise  = 2;
+  Proposal  proposal   = 3;
+  Commit    commit     = 4;
+  bytes     nonce      = 5; // anti-replay; unique per message (security layer)
+  string    session_id = 6; // binds a message to a negotiation session
+  bytes     auth_token = 7; // signed capability token (challenge-response)
 }
