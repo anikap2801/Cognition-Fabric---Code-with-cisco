@@ -1,0 +1,72 @@
+// Cognition State Protocol (CSP) - wire schema
+//
+// CSP represents "intent" as a compact fixed-schema state vector, NOT as
+// natural-language prompt history. Every negotiated operating point lives in a
+// shared, versioned dimension space so two heterogeneous agents can align on
+// intent by exchanging a handful of floats + hashes instead of token-heavy text.
+//
+// Compile (optional, schema is canonical): protoc --python_out=. csp.proto
+
+syntax = "proto3";
+
+package csp;
+
+// Shared, versioned dimension space. Both agents MUST agree on dim_space_id
+// before negotiating. Adding dimensions bumps the id; unknown ids are rejected.
+enum DimSpace {
+  DIM_SPACE_UNSPECIFIED = 0;
+  DIM_SPACE_NET_V1      = 1; // [inspection_depth, encryption, batching, sampling]
+}
+
+enum MsgType {
+  MSG_UNSPECIFIED = 0;
+  ADVERTISE       = 1; // capabilities + public ranges + private-constraint commitment
+  PROPOSE         = 2; // a candidate operating point + self-utility
+  COUNTER         = 3; // revised operating point + self-utility
+  COMMIT          = 4; // final agreed operating point + commitment openings
+  ABORT           = 5; // feasibility gap: no overlapping region
+}
+
+// A public, coarse-grained acceptable band per dimension (min-disclosure:
+// buckets, never the agent's exact internal thresholds or ideal point).
+message Range {
+  float lo = 1; // normalized [0,1], quantized to buckets by the sender
+  float hi = 2;
+}
+
+// What an agent is willing to reveal up front.
+message Advertise {
+  uint32   agent_id       = 1;
+  DimSpace dim_space      = 2;
+  repeated Range ranges   = 3; // one per dimension, order = dim_space order
+  bytes    commitment     = 4; // H(salt || ideal || weights || hard_mins)
+  uint32   priority       = 5; // authority weight for bounded arbitration
+  bytes    attestation    = 6; // signed capability token (transport-verified)
+}
+
+// A proposed / counter operating point. Only the point + a scalar satisfaction
+// score cross the wire - never the weights or ideal that produced it.
+message Proposal {
+  uint32          agent_id = 1;
+  repeated float  point    = 2; // one value per dimension, normalized [0,1]
+  float           utility  = 3; // sender's self-reported satisfaction [0,1]
+  uint32          round    = 4;
+}
+
+// Final bound intent both sides agree to operate within.
+message Commit {
+  repeated float point       = 1;
+  float          u_agent1    = 2;
+  float          u_agent2    = 3;
+  bytes          salt_open_1 = 3001; // opens commitment for post-hoc audit
+  bytes          salt_open_2 = 3002;
+  bytes          transcript_hash = 4; // hash of ordered message log (integrity)
+}
+
+// Envelope actually put on the wire.
+message CSPMessage {
+  MsgType   type      = 1;
+  Advertise advertise = 2;
+  Proposal  proposal  = 3;
+  Commit    commit    = 4;
+}
