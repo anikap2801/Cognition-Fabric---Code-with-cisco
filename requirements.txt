@@ -6,3 +6,6 @@ protobuf==5.29.5
 # Codegen only (regenerate csp/csp_pb2.py from csp/csp.proto); not needed at runtime:
 #   python -m grpc_tools.protoc -I. --python_out=. csp/csp.proto
 # grpcio-tools==1.71.0
+
+# Testing (Member C / G14)
+pytest>=7.4

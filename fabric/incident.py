@@ -155,3 +155,81 @@ def random_stream(n: int, seed: int = 7) -> List[Incident]:
     rng = random.Random(seed)
     keys = list(CONTEXTS)
     return scripted_stream([rng.choice(keys) for _ in range(n)])
+
+
+# ---------------------------------------------------------------------------
+# G11 — Telemetry-driven incident stream
+# ---------------------------------------------------------------------------
+
+def telemetry_stream(telemetry: dict, n: int = 10, seed: int = 42) -> List[Incident]:
+    """Generate an incident stream driven by live telemetry signals (G11).
+
+    Maps monitoring signals to context keys using priority-ordered thresholds:
+      1. ``packet_loss``  > 0.50  → "ddos_spike"    (highest threat)
+      2. ``audit_flag``   == True → "compliance_audit"
+      3. ``latency_ms``   > 200   → "latency_breach"
+      4. (default)                → "normal_ops"
+
+    Parameters
+    ----------
+    telemetry:
+        A dict with any subset of the keys::
+
+            {
+                "packet_loss": float,   # 0.0–1.0 fraction of dropped packets
+                "latency_ms":  float,   # observed P99 latency in milliseconds
+                "audit_flag":  bool,    # regulatory audit window active
+                "baseline":    bool,    # force normal_ops regardless
+            }
+
+        Missing keys default to non-triggering values (0.0 / False).
+
+    n:
+        Number of incidents to generate.  Each incident is sampled with
+        small jitter around the dominant context determined by the telemetry,
+        so the stream reflects realistic "mostly X with occasional Y" patterns.
+
+    seed:
+        RNG seed for reproducibility.
+
+    Returns
+    -------
+    A list of :class:`Incident` objects, identical in shape to
+    :func:`scripted_stream` output.
+
+    Example::
+
+        # During a DDoS event:
+        stream = telemetry_stream({"packet_loss": 0.72}, n=8)
+        # Produces mostly "ddos_spike" incidents
+    """
+    rng = random.Random(seed)
+
+    packet_loss = float(telemetry.get("packet_loss", 0.0))
+    latency_ms  = float(telemetry.get("latency_ms", 0.0))
+    audit_flag  = bool(telemetry.get("audit_flag", False))
+    baseline    = bool(telemetry.get("baseline", False))
+
+    # Determine dominant context from telemetry signals (priority order)
+    if baseline:
+        dominant = "normal_ops"
+    elif packet_loss > 0.50:
+        dominant = "ddos_spike"
+    elif audit_flag:
+        dominant = "compliance_audit"
+    elif latency_ms > 200.0:
+        dominant = "latency_breach"
+    else:
+        dominant = "normal_ops"
+
+    # Build a weighted distribution: dominant context gets 70% of incidents,
+    # the rest are spread across the remaining contexts (realistic jitter).
+    others = [k for k in CONTEXTS if k != dominant]
+    script: List[str] = []
+    for _ in range(n):
+        if rng.random() < 0.70:
+            script.append(dominant)
+        else:
+            script.append(rng.choice(others))
+
+    return scripted_stream(script)

@@ -23,13 +23,15 @@ import os
 try:
     from fabric import chaos
     from fabric.accelerator import Mesh
-    from fabric.incident import CONTEXTS, scripted_stream
+    from fabric.incident import CONTEXTS, scripted_stream, telemetry_stream
     from fabric.node import Node
+    from fabric.semantic_cache import SemanticCache
 except ImportError:  # pragma: no cover
     import chaos
     from accelerator import Mesh
-    from incident import CONTEXTS, scripted_stream
+    from incident import CONTEXTS, scripted_stream, telemetry_stream
     from node import Node
+    from semantic_cache import SemanticCache
 
 LINE = "=" * 72
 
@@ -179,8 +181,72 @@ def main():
           f"live insights {before} -> {after}")
     print(f"    surviving scopes: {sorted(after_cache)} (memory pruned, not reset)")
 
-    # --- Final summary ----------------------------------------------------
-    hr("FINAL STATE")
+    # --- Section 5: semantic / approximate reuse (G8) --------------------
+    hr("SECTION 5  Semantic Cache: approximate reuse across similar contexts")
+    sc = SemanticCache(mesh.log, threshold=0.80)
+
+    print("\n  Similarity table (query = 'ddos_spike' intent profile):")
+    for key, sim in sc.all_similarities("ddos_spike"):
+        bar = "#" * int(sim * 20)
+        print(f"    {key:20s} sim={sim:.4f}  [{bar}]")
+
+    # Demonstrate exact hit
+    hit = sc.lookup("ddos_spike")
+    if hit:
+        mk, mins, ms = hit
+        print(f"\n  Exact hit  : '{mk}' (sim={ms:.4f})")
+        print(f"    intent = {[f'{v:.2f}' for v in mins.intent]}")
+
+    # Demonstrate approximate hit for a context not yet in the cache
+    # (add a fresh normal_ops insight so the cross-context comparison is live)
+    no_inc = scripted_stream(["normal_ops"])[0]
+    no_solver = mesh.by_id[1]
+    no_sr = no_solver.solve(no_inc)
+    if not no_sr.reused:
+        no_ins = no_solver.make_insight(
+            "normal_ops", no_sr.intent, no_sr.score, nonce="sem-demo")
+        mesh.submit(no_ins)
+
+    # Now query 'compliance_audit' which may not be cached — show best approx
+    approx_hit = sc.lookup("compliance_audit")
+    if approx_hit:
+        ak, ains, asim = approx_hit
+        print(f"  Approx hit : 'compliance_audit' ~= '{ak}' (sim={asim:.4f})")
+    else:
+        print("  No approx match for 'compliance_audit' above threshold — full negotiation needed")
+
+    # --- Section 6: telemetry-driven incident stream (G11) ---------------
+    hr("SECTION 6  Telemetry-driven incidents (G11)")
+
+    telemetry_scenarios = [
+        {"packet_loss": 0.72,                        "label": "DDoS event (packet_loss=0.72)"},
+        {"latency_ms": 350.0,                        "label": "SLA breach (latency_ms=350)"},
+        {"audit_flag": True,                         "label": "Audit window (audit_flag=True)"},
+        {"baseline": True,                           "label": "Baseline (force normal_ops)"},
+    ]
+
+    telem_reuses = telem_fresh = 0
+    for scenario in telemetry_scenarios:
+        label = scenario.pop("label")
+        print(f"\n  [{label}]")
+        t_stream = telemetry_stream(scenario, n=4, seed=7)
+        counts: dict = {}
+        for inc in t_stream:
+            counts[inc.context_key] = counts.get(inc.context_key, 0) + 1
+            node = mesh.by_id[1]
+            sr = node.solve(inc)
+            if sr.reused:
+                telem_reuses += 1
+            else:
+                telem_fresh += 1
+        dist = ", ".join(f"{k}×{v}" for k, v in sorted(counts.items()))
+        print(f"    distribution: {dist}")
+
+    print(f"\n  Telemetry stream totals: {telem_fresh} fresh solves, "
+          f"{telem_reuses} reuses")
+
+    # --- Final summary + metrics dashboard --------------------------------
+    hr("FINAL STATE  &  METRICS DASHBOARD")
     c = mesh.log.counts()
     print(f"  ledger: height={c['height']} accepted={c['accepted']} "
           f"revoked={c['revoked']} live_insights={c['live_insights']}")
@@ -188,6 +254,20 @@ def main():
                                          + ("*" if n.id in mesh.guardrail.blocklist else "")
                                          for n in mesh.nodes))
     print("  (* = blocklisted)")
+
+    total_fresh  = fresh + telem_fresh
+    total_reuses = reuses + telem_reuses
+    total_solved = total_fresh + total_reuses
+    reuse_pct    = 100.0 * total_reuses / total_solved if total_solved else 0.0
+
+    print("\n  --- Efficiency Metrics ---")
+    print(f"  Total incidents handled : {total_solved}")
+    print(f"  Fresh negotiations      : {total_fresh}")
+    print(f"  Cache/Fabric reuses     : {total_reuses}  ({reuse_pct:.1f}% reuse rate)")
+    print(f"  Rounds saved by reuse   : {saved_rounds}")
+    print(f"  Wire bytes saved        : {saved_bytes} B")
+    print(f"  Ledger height           : {c['height']} blocks")
+    print(f"  Live insights in cache  : {c['live_insights']}")
 
     # --- Self-test asserts ------------------------------------------------
     assert reuses > 0 and saved_rounds > 0, "ratchet effect not demonstrated"
@@ -202,6 +282,7 @@ def main():
     assert after == before - 1, "revoke should prune exactly one scope"
     assert "latency_breach" in after_cache and "compliance_audit" in after_cache, \
         "revocation must not reset unrelated memory"
+    assert telem_reuses + telem_fresh > 0, "telemetry stream must process incidents"
 
     hr("ALL CHECKS PASSED - Cognition Fabric ratchet + guardrails verified")
 
