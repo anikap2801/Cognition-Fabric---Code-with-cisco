@@ -20,6 +20,7 @@ from .guardrail import Guardrail, Verdict
 from .insight import Insight
 from .ledger import Block, Ledger
 from .node import Node
+from .transport import InMemoryTransport, Transport
 from .verifier import Verifier, VerifyResult
 
 REWARD = 0.05          # reputation gained on an accepted insight
@@ -40,14 +41,19 @@ class PropagationResult:
 class Mesh:
     """Holds the nodes, the canonical ledger, and the shared guardrail/verifier."""
 
-    def __init__(self, nodes: List[Node]):
+    def __init__(self, nodes: List[Node], path: Optional[str] = None,
+                 transport: Optional[Transport] = None):
         self.nodes = nodes
         self.by_id: Dict[int, Node] = {n.id: n for n in nodes}
-        self.log = Ledger()                       # canonical chain
+        self.log = Ledger(path)                   # canonical chain (durable if path)
         self.keyring = {n.id: n.secret for n in nodes}
         self.guardrail = Guardrail(self.keyring, blocklist=set())
         self.verifier = Verifier()
-        # keep every node's replica in sync with genesis
+        # transport seam (G1): in-process by default, swappable for real sockets
+        self.transport = transport or InMemoryTransport(nodes)
+        # advisory per-scope locks (G12): coordinate concurrent same-scope work
+        self._scope_locks: Dict[str, int] = {}
+        # bring every node's replica in sync with the (possibly reloaded) chain
         self._propagate()
 
     # ---- reputation -----------------------------------------------------
@@ -70,6 +76,45 @@ class Mesh:
     def resync(self, node: Node) -> int:
         """Bring one (re-joined) node up to date from the canonical chain."""
         return node.ledger.sync_from(self.log)
+
+    def gossip_round(self) -> int:
+        """One round of peer-to-peer anti-entropy (G2) over the transport (G1).
+        Each node merges events from every reachable peer - no central log
+        required. Returns the total events propagated this round; call until it
+        returns 0 to converge. Unreachable (partitioned/offline) peers are
+        skipped by the transport; corrupt peers (failing verify_chain) are
+        skipped so tampering does not spread."""
+        total = 0
+        for n in self.nodes:
+            for peer_id in self.transport.peers_of(n.id):
+                peer_ledger = self.transport.fetch_ledger(n.id, peer_id)
+                if peer_ledger is None:
+                    continue
+                ok, _, _ = peer_ledger.verify_chain()
+                if ok:
+                    total += n.ledger.merge(peer_ledger)
+        return total
+
+    def partition(self, node: Node) -> str:
+        """Simulate a network split: mark the node offline and unreachable."""
+        node.online = False
+        if isinstance(self.transport, InMemoryTransport):
+            self.transport.partition(node.id)
+        return f"network fault: node A{node.id} partitioned (unreachable)"
+
+    def heal_partition(self, node: Node) -> int:
+        """Reverse partition() and reconcile the node via anti-entropy."""
+        node.online = True
+        if isinstance(self.transport, InMemoryTransport):
+            self.transport.heal(node.id)
+        return self.resync(node)
+
+    def converge(self, max_rounds: int = 8) -> int:
+        """Gossip until no node gains a new event (or max_rounds). Returns rounds used."""
+        for r in range(1, max_rounds + 1):
+            if self.gossip_round() == 0:
+                return r
+        return max_rounds
 
     def repair(self, node: Node) -> bool:
         """Restore a corrupted replica from the canonical chain. Returns True if a
@@ -134,3 +179,28 @@ class Mesh:
     def integrity(self) -> Dict[int, tuple]:
         """verify_chain() for every node replica."""
         return {n.id: n.ledger.verify_chain() for n in self.nodes}
+
+    # ---- advisory per-scope locking (G12) ------------------------------
+    def acquire_scope(self, context_key: str, node_id: int) -> bool:
+        """Advisory lock so only one node does the expensive first-solve for a
+        scope at a time. Advisory only: even without it, concurrent commits to
+        the same scope still converge deterministically via the CRDT merge - the
+        lock just avoids duplicated negotiation effort."""
+        owner = self._scope_locks.get(context_key)
+        if owner is None or owner == node_id:
+            self._scope_locks[context_key] = node_id
+            return True
+        return False
+
+    def release_scope(self, context_key: str, node_id: int) -> bool:
+        if self._scope_locks.get(context_key) == node_id:
+            del self._scope_locks[context_key]
+            return True
+        return False
+
+    def scope_owner(self, context_key: str) -> Optional[int]:
+        return self._scope_locks.get(context_key)
+
+    def scope_conflicts(self) -> Dict[str, int]:
+        """Scopes on the canonical log with more than one live insight."""
+        return self.log.scope_conflicts()
